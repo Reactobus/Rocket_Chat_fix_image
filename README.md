@@ -2,10 +2,10 @@
 
 Rocket.Chat shows the **client’s raw filename** on attachment headers (mobile and desktop). For non-ASCII names - Cyrillic, spaces, odd punctuation - that looks broken and is awkward to share.
 
-This repo ships a **small server-side patch** to the bundled `app.js`: transliterate Cyrillic to Latin, fold spaces and junk characters to hyphens, and keep **upload validation + image pipeline** intact. **Tested on Rocket.Chat `8.8.1`** (official `registry.rocket.chat/rocketchat/rocket.chat:8.8.1` image); the script's `NEEDLE_*` anchors target the **8.5.0-8.8.1** bundle (unchanged across that range).
+This repo ships a **small server-side patch** to the bundled `app.js`: transliterate Cyrillic to Latin, fold spaces and junk characters to hyphens, and keep **upload validation + image pipeline** intact. Since the 8.9.0 cycle it also forces the **microphone on when joining a Jitsi video call** (the mobile app joins muted when a call is accepted from the push notification). **Tested on Rocket.Chat `8.9.0`** (official `registry.rocket.chat/rocketchat/rocket.chat:8.9.0` image); the filename anchors target the **8.5.0-8.9.0** bundle (unchanged across that range).
 
 **Suggested GitHub “About” line (copy-paste):**  
-`Server patch for Rocket.Chat Docker: normalize attachment filenames (Cyrillic - Latin). Works on 8.5.x-8.8.x bundle.`
+`Server patch for Rocket.Chat Docker: normalize attachment filenames (Cyrillic - Latin), mic on in Jitsi calls. Works on 8.5.x-8.9.x bundle.`
 
 **Topics to add:** `rocketchat`, `docker`, `upload`, `filename`, `i18n`, `nodejs`
 
@@ -27,9 +27,12 @@ If you add before/after screenshots, drop them under `docs/images/` and link the
 
 | Path | Role |
 |------|------|
-| [`patch_appjs_upload_names.py`](./patch_appjs_upload_names.py) | Idempotent edits to a **vanilla** `app.js` from the same image tag you run (three hooks: `uploadsOnValidate`, `sendFileMessage` after `updateFileComplete`, visitor livechat). |
+| [`patch_appjs_upload_names.py`](./patch_appjs_upload_names.py) | Idempotent edits to a **vanilla** `app.js` from the same image tag you run (four hooks: `uploadsOnValidate`, `parseFileIntoMessageAttachments` after `updateFileMetadata`, visitor livechat, `VideoConference.join` mic on). |
 | [`Patched_file/docker-patch/Dockerfile`](./Patched_file/docker-patch/Dockerfile) | `FROM` your server image + `COPY` patched `app.js` into the bundle path. |
 | [`docs/patching.md`](./docs/patching.md) | Full deploy procedure: extract `app.js`, run the script, build image, `docker compose`, checks, pitfalls. |
+| [`docs/plan-private-app.md`](./docs/plan-private-app.md) | Plan for the next upgrade: move these fixes from the `app.js` patch into a private Rocket.Chat app (Russian). |
+| [`docs/jitsi-calls.md`](./docs/jitsi-calls.md) | Audio/video calls in our Rocket.Chat: self-hosted Jitsi, publishing on CCR2116, Rocket.Chat settings, client behaviour, troubleshooting. |
+| [`jitsi/`](./jitsi/) | Files deployed on the Jitsi server: `custom-config.js` (mic on / camera off at join, prejoin off) and the Prosody module `mod_muc_auto_end_alone.lua` (ends a call once one participant is left). |
 
 The checked-in `Patched_file/docker-patch/app.js` is a **large** reference bundle; you can stop tracking it and rely on extracting from the image each time - see [`.gitignore`](./.gitignore).
 
@@ -46,7 +49,7 @@ The checked-in `Patched_file/docker-patch/app.js` is a **large** reference bundl
    python3 patch_appjs_upload_names.py /path/to/vanilla-app.js
    ```
 
-4. Put patched `app.js` next to the Dockerfile, build a derived image (e.g. `:8.8.1-patched`), point `docker-compose.yml` at it, recreate the `rocketchat` service. Use `docker build --no-cache` if the old layer masks a new `app.js`.
+4. Put patched `app.js` next to the Dockerfile, build a derived image (e.g. `:8.9.0-patched`), point `docker-compose.yml` at it, recreate the `rocketchat` service. Use `docker build --no-cache` if the old layer masks a new `app.js`.
 
 5. Confirm logs show `SERVER RUNNING`, then upload a **new** file with a messy name and check the attachment title.
 

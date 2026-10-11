@@ -1,8 +1,8 @@
 # Patching Rocket.Chat `app.js` (Docker)
 
-Use this when you run Rocket.Chat from Docker and want **normalized attachment filenames** (see the [root README](../README.md) for context).
+Use this when you run Rocket.Chat from Docker and want **normalized attachment filenames** and **microphone on when joining a Jitsi call** (see the [root README](../README.md) for context; Jitsi setup itself: [jitsi-calls.md](./jitsi-calls.md)).
 
-**Verified stack:** Rocket.Chat **8.8.1** (anchors unchanged since 8.5.0), `patch_appjs_upload_names.py` with three anchored insertions: `uploadsOnValidate`, after `Uploads.updateFileMetadata` in `parseFileIntoMessageAttachments` (was `updateFileComplete` in `sendFileMessage` up to 8.3.x), visitor livechat. Older messages in MongoDB are unchanged; test with a **new** upload.
+**Verified stack:** Rocket.Chat **8.9.0** (filename anchors unchanged since 8.5.0), `patch_appjs_upload_names.py` with four anchored insertions: `uploadsOnValidate`, after `Uploads.updateFileMetadata` in `parseFileIntoMessageAttachments` (was `updateFileComplete` in `sendFileMessage` up to 8.3.x), visitor livechat, and `VideoConference.join` (forces `mic: true`; added in 8.9.0 cycle). Older messages in MongoDB are unchanged; test with a **new** upload.
 
 ---
 
@@ -81,9 +81,9 @@ Copy the result to your build dir (e.g. `docker-patch-build/app.js`).
 python3 patch_appjs_upload_names.py /tmp/rc_app.js
 ```
 
-Re-run against a fresh copy if edits go wrong - don’t accumulate half-patches.
+Expect `patched ok (4 блок(ов))`. Re-run against a fresh copy if edits go wrong - don’t accumulate half-patches.
 
-The script skips work if markers / `CYR_MAP` already present (idempotent sections).
+The script skips work if markers / `CYR_MAP` already present: a second run on the same file must print `no changes ...` (exit 1). Up to the 8.9.0 cycle the livechat block re-applied on a second run (its marker check looked only 320 chars back, the inserted block is ~2.3 KB); now every block checks its marker across the whole file.
 
 ### 6) Dockerfile
 
@@ -97,7 +97,7 @@ COPY app.js /app/bundle/programs/server/app/app.js
 Build:
 
 ```bash
-docker build -t <your-registry>/rocketchat/rocket.chat:8.8.1-patched .
+docker build -t <your-registry>/rocketchat/rocket.chat:8.9.0-patched .
 ```
 
 If `COPY app.js` was cached but you changed `app.js`, rebuild with **`docker build --no-cache`**.
@@ -113,8 +113,11 @@ docker compose up -d rocketchat --force-recreate
 ### 8) Verify
 
 - Logs: expect `SERVER RUNNING`, migrations finishing without fatal errors.
+- Markers in the running container: `rc-patch:` = 3, `CYR_MAP` = 6 (`grep -c`).
 - Smoke: homepage, optionally `/api/info` from inside the container.
-- Functional: upload a file with Cyrillic/spaces/weird punctuation; attachment title should be normalized.
+- Functional (files): upload a file with Cyrillic/spaces/weird punctuation; attachment title should be normalized.
+- Functional (calls): call a phone, accept with the **button in the push notification** - the callee must join with the microphone **on** (without the patch the mobile app joins muted).
+- Apps survive the upgrade (they live in MongoDB): Jitsi app enabled, `VideoConf_Default_Provider = jitsi`.
 
 ---
 
@@ -144,12 +147,17 @@ docker run --rm --entrypoint node \
 ## After a successful deploy
 
 - Align `Patched_file/docker-patch/Dockerfile` `FROM` with production.
+- **Give the owner a short change list for colleagues** (Russian, plain words, in a copyable code block): what users
+  will notice — user-facing items from the release notes that apply to our Starter plan (skip Commercial-only features)
+  plus our own changes (patches, calls, client updates needed). No infrastructure details.
 - Commit script + doc changes; optional: stop tracking huge `app.js` via `.gitignore`.
 - **Offer to publish the cycle to ClickUp** as a completed task (one upgrade cycle = one task, mirroring `history/`). Only after the user agrees. Recipe (list/status/assignee/fields/checklist) is in `../CLAUDE.md` section 8.
 
 ---
 
 ## Upgrade loop
+
+> **Next upgrade after 8.9.0:** read [plan-private-app.md](./plan-private-app.md) first — the owner decided (2026-10-07) to move our fixes out of the `app.js` patch into a private Rocket.Chat app. Upgrade with the patch as usual; prototype the app on a test workspace; switch production only with the owner's approval.
 
 For each Rocket.Chat bump: `docker pull` new tag - extract fresh `app.js` - adjust script needles if needed - rebuild `-patched` image - update Compose - recreate container - verify.
 
@@ -160,6 +168,8 @@ The patch script is **not** stored on the server - copy `patch_appjs_upload_name
 | Rocket.Chat | Bundle format | Hook 2 location |
 |-------------|---------------|-----------------|
 | 8.3.x | 6-space indent, `"".concat(...)` string building, `uploadsOnValidate(file, options)` | `sendFileMessage`, after `Uploads.updateFileComplete(file._id, user._id, ...)` |
-| 8.5.0-8.8.1 | 4/8-space indent, template literals `` `${file._id}/...` ``, `uploadsOnValidate (file, options)` (space before paren) | `parseFileIntoMessageAttachments`, after `Uploads.updateFileMetadata(file._id, user._id, safeMetadata)` |
+| 8.5.0-8.9.0 | 4/8-space indent, template literals `` `${file._id}/...` ``, `uploadsOnValidate (file, options)` (space before paren) | `parseFileIntoMessageAttachments`, after `Uploads.updateFileMetadata(file._id, user._id, safeMetadata)` |
 
-The 8.5.0 needles applied cleanly through 8.6.0, 8.6.1, 8.7.0, 8.7.1, the 8.8.0 **minor** bump and the 8.8.1 patch (`patched ok (3 блок(ов))`, no edits) — even though the 8.8.0 bundle grew (~20.3 MB vs ~19.7 MB), the three anchors were still unique. On the next bump, still expect possible drift: check all three anchors are **unique** (`count == 1`) in the fresh bundle before replacing, keep the image pipeline after the first `if (!file.type ...)` intact, and verify `this.getCollection()` is still used inside `uploadsOnValidate`.
+Hook 4 (since 8.9.0 cycle): `server/services/video-conference/service.ts`, method `join(uid, callId, options)`, the 12-space-indented line `return this.joinCall(call, user || undefined, options);` - the script inserts `options = { ...(options || {}), mic: true };` before it. `joinCall` passes `options` to the provider app (`getUrl(call, user, options)`).
+
+The 8.5.0 needles applied cleanly through 8.6.0, 8.6.1, 8.7.0, 8.7.1, the 8.8.0 and 8.9.0 **minor** bumps and the 8.8.1 patch — the bundle grew (~20.4 MB in 8.9.0), the anchors stayed unique. On the next bump, still expect possible drift: check all **four** anchors are **unique** (`count == 1`) in the fresh bundle before replacing, keep the image pipeline after the first `if (!file.type ...)` intact, verify `this.getCollection()` is still used inside `uploadsOnValidate`, and that `join()` still ends with `return this.joinCall(call, user || undefined, options);`.

@@ -5,6 +5,11 @@
 
 > Полный переносимый свод правил работы — [`..\WORK_RULES_PORTABLE.md`](../WORK_RULES_PORTABLE.md).
 
+> **⚠ Следующее обновление Rocket.Chat (после 8.9.0):** до начала цикла прочитать
+> [`docs/plan-private-app.md`](docs/plan-private-app.md) — решение владельца от 2026-10-07 вынести наши фиксы
+> (имена вложений, микрофон в звонках) из патча `app.js` в приватное приложение. Обновление делать как обычно
+> с патчем, приложение — прототипом на стенде, перенос на прод — с согласия владельца.
+
 ## Язык
 - Общение с пользователем — **на русском**. Код, идентификаторы, имена якорей/маркеров — на английском.
 
@@ -28,7 +33,8 @@
 
 - **`patch_appjs_upload_names.py`** — патчер на Python 3 (только stdlib: `json`, `sys`). Строковые/regex
   вставки в **vanilla** `app.js`, снятый с ТОГО ЖЕ тега образа. Идемпотентен (пропускает уже
-  пропатченные блоки по маркерам `CYR_MAP` / `rc-patch:`). Три якорных вставки (`NEEDLE_*`):
+  пропатченные блоки по маркерам `CYR_MAP` / `rc-patch:`; повторный прогон обязан дать `no changes`). Четыре
+  якорных вставки (`NEEDLE_*`):
   1. `uploadsOnValidate (file, options)` — префикс с санитизацией + `this.getCollection().updateOne(...)`;
      image-pipeline остаётся после первого `if (!file.type ...)`.
   2. `parseFileIntoMessageAttachments` — после `Uploads.updateFileMetadata(file._id, user._id, safeMetadata)`
@@ -36,8 +42,13 @@
      Историческ до 8.3.x этот хук был в `sendFileMessage` после `Uploads.updateFileComplete`.
   3. visitor livechat — санитизация `file.name` перед сборкой attachment
      (маркер `rc-patch: livechat visitor sanitize file.name`).
+  4. `VideoConference.join` (звонки Jitsi, с цикла 8.9.0) — перед `return this.joinCall(call, user || undefined, options);`
+     ставит `options = { ...options, mic: true }` (маркер `rc-patch: videoconf join force mic on`): мобильное
+     приложение при приёме звонка кнопкой в push шлёт `mic=false`. Одного патча мало: без `jitsi/custom-config.js` на
+     сервере Jitsi вход идёт без микрофона (ссылка отключает предпросмотр → `disableInitialGUM`). Сама связка Jitsi,
+     `custom-config.js` и модуль автозавершения `jitsi/mod_muc_auto_end_alone.lua` — `docs/jitsi-calls.md`.
 - **`Patched_file/docker-patch/Dockerfile`** — `FROM registry.rocket.chat/rocketchat/rocket.chat:<TAG>` +
-  `COPY app.js /app/bundle/programs/server/app/app.js`. Текущий `FROM`: **`8.6.0`**.
+  `COPY app.js /app/bundle/programs/server/app/app.js`. Текущий `FROM`: **`8.9.0`**.
 - **`Patched_file/docker-patch/app.js`** — тяжёлый reference-бандл; можно **не трекать** в git
   (закомментированная строка в `.gitignore`) и извлекать из образа при каждой сборке.
 - **`docs/patching.md`** — поддерживаемое руководство по деплою (англ.). `PATCHING.md` в корне — только
@@ -62,7 +73,8 @@
    docker rm rc-src
    ```
 5. **Прогнать скрипт:** `python3 patch_appjs_upload_names.py /tmp/rc_app.js` — ждать
-   `patched ok (3 блок(ов))`. При ошибке — брать свежую копию, не накапливать полу-патчи.
+   `patched ok (4 блок(ов))`; повторный прогон на том же файле — `no changes`. При ошибке — брать свежую копию,
+   не накапливать полу-патчи.
 6. **Sanity `node --check`** пропатченного файла родным Node образа:
    ```bash
    docker run --rm --entrypoint node -v /path/app.js:/check/app.js:ro \
@@ -73,7 +85,14 @@
 8. **Переключить compose** на тег `<TAG>-patched`, `docker compose up -d rocketchat --force-recreate`.
 9. **Проверка:** дождаться `SERVER RUNNING` в `docker logs`; функциональный тест — загрузить файл с
    «грязным» (кириллица/пробелы/пунктуация) именем, проверить заголовок вложения. В работающем
-   контейнере маркеры: `rc-patch:` = 2, `CYR_MAP` = 6.
+   контейнере маркеры: `rc-patch:` = 3, `CYR_MAP` = 6. Звонки: принять вызов кнопкой в push — микрофон включён;
+   приложение Jitsi включено, `VideoConf_Default_Provider = jitsi` (приложения живут в MongoDB и переживают апгрейд).
+   Сторона Jitsi — тест-клиентом `jitsi/test/jitsi_e2e.mjs` (`docs/jitsi-calls.md`, «Проверка звонка тест-клиентом»):
+   эффект правки звонков подтверждается только замером в клиенте, не чтением кода.
+
+10. **Список изменений для коллег:** после успешного деплоя — короткий текст простыми словами в блоке для копирования:
+    что заметят пользователи (из release notes — только то, что есть на нашем Starter) + наши изменения (патчи, звонки,
+    какие клиенты обновить). Без инфраструктуры.
 
 Скрипт патча на сервере **не хранится** — копировать `patch_appjs_upload_names.py` из репо при каждом
 апгрейде (репо — единственный источник правды).
@@ -89,7 +108,8 @@ literals, хук №2 переехал `sendFileMessage`/`updateFileComplete` �
 `updateFileMetadata`).
 
 При апгрейде Rocket.Chat **всегда перепроверять** якоря против свежего vanilla-бандла:
-- каждый из 3 якорей **уникален** (`count == 1`) в новом `app.js`;
+- каждый из 4 якорей **уникален** (`count == 1`) в новом `app.js`;
+- `join()` в video-conference по-прежнему заканчивается `return this.joinCall(call, user || undefined, options);`;
 - image-pipeline остаётся **после** первого `if (!file.type ...)` в `uploadsOnValidate`;
 - внутри `uploadsOnValidate` всё ещё используется `this.getCollection()`.
 
