@@ -1,8 +1,8 @@
 # Patching Rocket.Chat `app.js` (Docker)
 
-Use this when you run Rocket.Chat from Docker and want **normalized attachment filenames** and **microphone on when joining a Jitsi call** (see the [root README](../README.md) for context; Jitsi setup itself: [jitsi-calls.md](./jitsi-calls.md)).
+Use this when you run Rocket.Chat from Docker and want **normalized attachment filenames** (see the [root README](../README.md) for context). The microphone in Jitsi calls is handled on the Jitsi server, not by this patch: [jitsi-calls.md](./jitsi-calls.md).
 
-**Verified stack:** Rocket.Chat **8.9.0** (filename anchors unchanged since 8.5.0), `patch_appjs_upload_names.py` with four anchored insertions: `uploadsOnValidate`, after `Uploads.updateFileMetadata` in `parseFileIntoMessageAttachments` (was `updateFileComplete` in `sendFileMessage` up to 8.3.x), visitor livechat, and `VideoConference.join` (forces `mic: true`; added in 8.9.0 cycle). Older messages in MongoDB are unchanged; test with a **new** upload.
+**Verified stack:** Rocket.Chat **8.9.0** (filename anchors unchanged since 8.5.0), `patch_appjs_upload_names.py` with three anchored insertions: `uploadsOnValidate`, after `Uploads.updateFileMetadata` in `parseFileIntoMessageAttachments` (was `updateFileComplete` in `sendFileMessage` up to 8.3.x), visitor livechat. The running `8.9.0-patched` image was built with a fourth insertion (`VideoConference.join`, `mic: true`); since 2026-10-11 the script no longer has it, the next build drops it. Older messages in MongoDB are unchanged; test with a **new** upload.
 
 ---
 
@@ -81,7 +81,7 @@ Copy the result to your build dir (e.g. `docker-patch-build/app.js`).
 python3 patch_appjs_upload_names.py /tmp/rc_app.js
 ```
 
-Expect `patched ok (4 блок(ов))`. Re-run against a fresh copy if edits go wrong - don’t accumulate half-patches.
+Expect `patched ok (3 блок(ов))`. Re-run against a fresh copy if edits go wrong - don’t accumulate half-patches.
 
 The script skips work if markers / `CYR_MAP` already present: a second run on the same file must print `no changes ...` (exit 1). Up to the 8.9.0 cycle the livechat block re-applied on a second run (its marker check looked only 320 chars back, the inserted block is ~2.3 KB); now every block checks its marker across the whole file.
 
@@ -113,10 +113,10 @@ docker compose up -d rocketchat --force-recreate
 ### 8) Verify
 
 - Logs: expect `SERVER RUNNING`, migrations finishing without fatal errors.
-- Markers in the running container: `rc-patch:` = 3, `CYR_MAP` = 6 (`grep -c`).
+- Markers in the running container: `rc-patch:` = 2, `CYR_MAP` = 6 (`grep -c`); `rc-patch: videoconf join force mic on` = 0 (the old hook 4 is gone).
 - Smoke: homepage, optionally `/api/info` from inside the container.
 - Functional (files): upload a file with Cyrillic/spaces/weird punctuation; attachment title should be normalized.
-- Functional (calls): call a phone, accept with the **button in the push notification** - the callee must join with the microphone **on** (without the patch the mobile app joins muted).
+- Functional (calls): call a phone, accept with the **button in the push notification** - the callee must join with the microphone **on** (the mobile app asks for it muted; `jitsi/custom-config.js` on the Jitsi server turns it on).
 - Apps survive the upgrade (they live in MongoDB): Jitsi app enabled, `VideoConf_Default_Provider = jitsi`.
 
 ---
@@ -170,6 +170,6 @@ The patch script is **not** stored on the server - copy `patch_appjs_upload_name
 | 8.3.x | 6-space indent, `"".concat(...)` string building, `uploadsOnValidate(file, options)` | `sendFileMessage`, after `Uploads.updateFileComplete(file._id, user._id, ...)` |
 | 8.5.0-8.9.0 | 4/8-space indent, template literals `` `${file._id}/...` ``, `uploadsOnValidate (file, options)` (space before paren) | `parseFileIntoMessageAttachments`, after `Uploads.updateFileMetadata(file._id, user._id, safeMetadata)` |
 
-Hook 4 (since 8.9.0 cycle): `server/services/video-conference/service.ts`, method `join(uid, callId, options)`, the 12-space-indented line `return this.joinCall(call, user || undefined, options);` - the script inserts `options = { ...(options || {}), mic: true };` before it. `joinCall` passes `options` to the provider app (`getUrl(call, user, options)`).
+Hook 4 existed only in the 8.9.0 cycle (2026-10-07 - 2026-10-11): `server/services/video-conference/service.ts`, `join(uid, callId, options)`, `options = { ...(options || {}), mic: true };` before `return this.joinCall(call, user || undefined, options);`. Replaced by `jitsi/custom-config.js` on the Jitsi server, which sets the mic in the call link for every client.
 
-The 8.5.0 needles applied cleanly through 8.6.0, 8.6.1, 8.7.0, 8.7.1, the 8.8.0 and 8.9.0 **minor** bumps and the 8.8.1 patch — the bundle grew (~20.4 MB in 8.9.0), the anchors stayed unique. On the next bump, still expect possible drift: check all **four** anchors are **unique** (`count == 1`) in the fresh bundle before replacing, keep the image pipeline after the first `if (!file.type ...)` intact, verify `this.getCollection()` is still used inside `uploadsOnValidate`, and that `join()` still ends with `return this.joinCall(call, user || undefined, options);`.
+The 8.5.0 needles applied cleanly through 8.6.0, 8.6.1, 8.7.0, 8.7.1, the 8.8.0 and 8.9.0 **minor** bumps and the 8.8.1 patch — the bundle grew (~20.4 MB in 8.9.0), the anchors stayed unique. On the next bump, still expect possible drift: check all **three** anchors are **unique** (`count == 1`) in the fresh bundle before replacing, keep the image pipeline after the first `if (!file.type ...)` intact, and verify `this.getCollection()` is still used inside `uploadsOnValidate`.

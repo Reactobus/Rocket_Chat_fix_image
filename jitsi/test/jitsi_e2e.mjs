@@ -1,6 +1,6 @@
 // End-to-end check of our Jitsi for Rocket.Chat calls: two headless participants join one room with the same
 // link shape the Rocket.Chat Jitsi app builds (JWT + #config... hash), then:
-//   1) caller's mic / camera right after join (expect: mic as MIC asks, camera off),
+//   1) caller's mic / camera right after join (expect: mic on, camera off, whatever the link asks),
 //   2) callee hangs up -> the caller's conference ends (mod_muc_auto_end_alone).
 // Run on jitsirocket (see docs/jitsi-calls.md, "Проверка звонка тест-клиентом"):
 //   MIC=true|false|none  - what the link asks for the mic (none: no startWithAudioMuted key)

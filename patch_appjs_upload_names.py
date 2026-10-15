@@ -10,17 +10,17 @@
 
 3) visitor livechat отправка файла - санитизация перед build attachment.
 
-4) VideoConference join (звонки Jitsi): всегда mic=true. Мобильное приложение при приёме
-   звонка кнопкой в push шлёт mic=false (deepLinking: videoConfJoin(callId, true, false, true)),
-   и человек входит в звонок с выключенным микрофоном.
+Микрофон в звонках Jitsi патчем больше не правится: его включает jitsi/custom-config.js
+на сервере Jitsi (docs/jitsi-calls.md).
 
 Повторный запуск безопасен: пропускает уже изменённые блоки по маркерам.
 Исходный файл - vanilla с образа тем же скриптом что и патч версии образа.
 
 История якорей: 8.3.2 — бандл с 6-пробельным отступом, "".concat(...) и
 Uploads.updateFileComplete; 8.5.0 — 4/8 пробелов, template literals,
-Uploads.updateFileMetadata в parseFileIntoMessageAttachments; 8.9.0 — добавлен якорь 4
-(join() в video-conference/service.ts, 12 пробелов отступа), три прежних без изменений.
+Uploads.updateFileMetadata в parseFileIntoMessageAttachments; 8.9.0 — якоря без изменений.
+Образ 8.9.0-patched собран ещё с вставкой №4 (VideoConference.join, mic=true, маркер
+`rc-patch: videoconf join force mic on`); с 2026-10-11 её нет в скрипте, со следующей сборки её нет и в образе.
 """
 
 from __future__ import annotations
@@ -45,10 +45,6 @@ NEEDLE_UPDATE_COMPLETE = """    await Uploads.updateFileMetadata(file._id, user.
 NEEDLE_LIVECHAT = """    const fileUrl = file.name && FileUpload.getPath(`${file._id}/${encodeURI(file.name)}`);
     const attachment = {
         title: file.name,"""
-
-# ----- 4. VideoConference.join: последняя строка перед вызовом провайдера (8.8.1 / 8.9.0)
-MARK_VIDEOCONF_MIC_PATCH = "/* rc-patch: videoconf join force mic on */"
-NEEDLE_VIDEOCONF_JOIN = """            return this.joinCall(call, user || undefined, options);"""
 
 
 def build_cyrillic_map() -> dict[str, str]:
@@ -192,14 +188,6 @@ def needle_livechat_replace() -> str:
     )
 
 
-def needle_videoconf_join_replace() -> str:
-    return (
-        "            " + MARK_VIDEOCONF_MIC_PATCH + "\n"
-        "            options = { ...(options || {}), mic: true };\n"
-        + NEEDLE_VIDEOCONF_JOIN
-    )
-
-
 def main() -> None:
     if len(sys.argv) < 2:
         print("usage: patch_appjs_upload_names.py /path/to/app.js", file=sys.stderr)
@@ -226,12 +214,6 @@ def main() -> None:
     # его не видело, и повторный запуск дублировал блок.
     if NEEDLE_LIVECHAT in out and MARK_LIVECHAT_PATCH not in out:
         out2 = out.replace(NEEDLE_LIVECHAT, needle_livechat_replace(), 1)
-        if out2 != out:
-            out = out2
-            changed += 1
-
-    if NEEDLE_VIDEOCONF_JOIN in out and MARK_VIDEOCONF_MIC_PATCH not in out:
-        out2 = out.replace(NEEDLE_VIDEOCONF_JOIN, needle_videoconf_join_replace(), 1)
         if out2 != out:
             out = out2
             changed += 1

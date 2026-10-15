@@ -65,10 +65,10 @@
 - Настройки -> Conference Call: Default Provider **Jitsi**, Mobile Ringing вкл. (экспериментально).
 - Звонок вдвоём — кнопка в личке; групповой — та же кнопка в канале / группе / команде / личке на 3+: в комнате
   сообщение «Call ongoing» с кнопкой Join.
-- При входе в звонок микрофон включён, камера выключена. Это держат две вещи:
-  - патч сервера №4 (`patch_appjs_upload_names.py`) всегда просит у Jitsi включённый микрофон: мобильное приложение,
-    принимая звонок кнопкой в push, шлёт `mic=false`;
-  - [`jitsi/custom-config.js`](../jitsi/custom-config.js) на сервере Jitsi (см. ниже).
+- При входе в звонок микрофон включён, камера выключена, что бы ни попросил клиент: это делает
+  [`jitsi/custom-config.js`](../jitsi/custom-config.js) на сервере Jitsi (см. ниже), Rocket.Chat для этого не патчится.
+  Образ `8.9.0-patched` ещё содержит прежний патч сервера №4 (`mic: true` в `VideoConference.join`), он дублирует
+  `custom-config.js` и уйдёт со следующей сборкой образа.
 
 ### `custom-config.js` на jitsirocket
 
@@ -78,18 +78,26 @@
 из Rocket.Chat, поэтому защита снята:
 
 - экран предпросмотра выключен в самом Jitsi (`config.prejoinConfig.enabled = false`), ключ `config.prejoinConfig*`
-  убирается из адреса до того, как его прочитает Jitsi, — микрофон следует `config.startWithAudioMuted` из ссылки;
-- камера всегда стартует выключенной: в адресе ставится `config.startWithVideoMuted=true`. Значение по умолчанию в
-  конфиге не помогает — его перебивают сохранённые в браузере настройки Jitsi (`startWithVideoMuted=false`), значение
-  из адреса — нет.
+  убирается из адреса до того, как его прочитает Jitsi;
+- микрофон всегда стартует включённым, камера — выключенной: в адресе ставятся `config.startWithAudioMuted=false` и
+  `config.startWithVideoMuted=true` вместо того, что прислал клиент (мобильное приложение при приёме звонка кнопкой в
+  push просит `mic=false`). Значения по умолчанию в конфиге не помогают — их перебивают сохранённые в браузере
+  настройки Jitsi, значения из адреса — нет.
 
 Где лежит и как применяется:
 
 - постоянная копия — `~/.jitsi-meet-cfg/web/custom-config.js`: контейнер `web` при старте копирует `/config` в
   `/run/web/config` и дописывает `custom-config.js` в конец `config.js`;
-- без перезапуска (идущие звонки не рвутся): дописать файл в работающий контейнер —
-  `sudo docker exec -i $(sudo docker compose ps -q web) sh -c "cat >> /run/web/config/config.js" < ~/.jitsi-meet-cfg/web/custom-config.js`;
-  nginx вставляет `config.js` в страницу при каждом запросе, действует со следующего входа;
+- без перезапуска (идущие звонки не рвутся): срезать в работающем контейнере прежний блок (он в конце `config.js` и
+  начинается строкой с `rc-local: Rocket.Chat calls`) и дописать новый; nginx вставляет `config.js` в страницу при
+  каждом запросе, действует со следующего входа:
+
+  ```bash
+  cd ~/docker-jitsi-meet
+  W=$(sudo docker compose ps -q web)
+  sudo docker exec $W sed -i '/rc-local: Rocket.Chat calls/,$d' /run/web/config/config.js
+  sudo docker exec -i $W sh -c 'cat >> /run/web/config/config.js' < ~/.jitsi-meet-cfg/web/custom-config.js
+  ```
 - проверка: `curl -s http://127.0.0.1/config.js | grep -c "rc-local: Rocket.Chat calls"` -> `1`; в звонке микрофон
   включён без нажатия;
 - откат: удалить `~/.jitsi-meet-cfg/web/custom-config.js`, затем `sudo docker compose restart web` (на перезапуске web
@@ -116,7 +124,7 @@
 
 ### Проверка звонка тест-клиентом
 
-Любую правку звонков (`custom-config.js`, модуль Prosody, `.env`, релиз Jitsi, патч №4) проверять до и после
+Любую правку звонков (`custom-config.js`, модуль Prosody, `.env`, релиз Jitsi) проверять до и после
 выпуска скриптом [`jitsi/test/jitsi_e2e.mjs`](../jitsi/test/jitsi_e2e.mjs): два headless-участника входят по такой же
 ссылке, как строит приложение Jitsi, скрипт печатает микрофон и камеру звонящего и проверяет, что звонок закрылся
 после того, как второй положил трубку. Чтение кода и параметров ссылки — не проверка.
@@ -131,7 +139,7 @@ sudo docker run --rm --ipc=host -e JWT_SECRET="$SECRET" -e MIC=true -e CAM=on -v
 ```
 
 - Ожидается: `mic":"on"`, `camera":"off"`, `disableInitialGUM":false`, затем `caller joined=false after ~500 ms`,
-  код выхода 0. С `MIC=false` — `mic":"off"` (так приходит ссылка без патча №4).
+  код выхода 0. С `MIC=false` (так ссылку строит мобильное приложение при приёме из push) — тоже `mic":"on"`.
 - `-e CUSTOM_CONFIG=/t/<файл>.js` — подставить файл в конец `config.js` только для теста, не трогая сервер: так
   проверяется новый `custom-config.js` до выкладки.
 - Секрет передаётся переменной и не печатается. Тестовые комнаты — `rocketchattest<время>`.
