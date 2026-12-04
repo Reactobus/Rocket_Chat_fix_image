@@ -2,7 +2,8 @@
 // link shape the Rocket.Chat Jitsi app builds (JWT + #config... hash), then:
 //   1) caller's mic / camera right after join (expect: mic on, camera off, whatever the link asks),
 //   2) callee hangs up -> the caller's conference ends (mod_muc_auto_end_alone).
-// Run on jitsirocket (see docs/jitsi-calls.md, "Проверка звонка тест-клиентом"):
+// Run on jitsirocket (see docs/jitsi-calls.md, "Проверка звонка тест-клиентом"); `docker run` needs root, which is
+// `sudo -S -p '' -k bash -s` with the password on the first stdin line (react has no NOPASSWD):
 //   MIC=true|false|none  - what the link asks for the mic (none: no startWithAudioMuted key)
 //   CAM=on|off           - what the link asks for the camera
 //   CUSTOM_CONFIG=/t/x.js - optional: serve the room page with this file appended to config.js
