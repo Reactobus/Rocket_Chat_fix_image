@@ -18,11 +18,14 @@
 ## Сервер Jitsi — `jitsirocket` (172.30.21.57)
 
 - ВМ Ubuntu 24.04, 4 vCPU / 4 GB (документация Jitsi: 4 GB — минимум для небольших звонков). В простое занято
-  ~1.2 GB, контейнеры Jitsi ~570 MB. Вход `ssh react@172.30.21.57` по ключу, sudo без пароля.
-- `~/docker-jitsi-meet` — релиз `stable-11248`, запуск `sudo docker compose up -d`, автозапуск через политику
+  ~1.2 GB, контейнеры Jitsi ~570 MB. Вход `ssh react@172.30.21.57` по ключу, sudo по паролю (NOPASSWD снят 2026-12-04): пароль — поле `pass` записи
+  Bitwarden «ssh react». По ssh без терминала — одним `sudo -S -p '' -k bash -s`, пароль первой строкой stdin, скрипт
+  следом (`docs/patching.md`, шаг 0); в интерактивном терминале — обычный `sudo`. Команды ниже с `sudo` — тело такого скрипта
+  (под root `~` — это `/root`, поэтому пути `/home/react/...`).
+- `~/docker-jitsi-meet` — релиз `stable-11248`, запуск `docker compose up -d` (под root), автозапуск через политику
   `restart` контейнеров и включённый `docker.service`.
 - `.env` (права 600, секреты только там):
-  - `CONFIG=/home/react/.jitsi-meet-cfg` — **абсолютный путь**: с `~` и `sudo docker compose` тома уезжают в `/root`;
+  - `CONFIG=/home/react/.jitsi-meet-cfg` — **абсолютный путь**: с `~` и `docker compose` под root тома уезжают в `/root`;
   - `HTTP_PORT=80`, `DISABLE_HTTPS=1`, `ENABLE_HTTP_REDIRECT=0` — TLS снимает роутер;
   - `PUBLIC_URL=https://rocket-call.swgaming.dev`, `JVB_ADVERTISE_IPS=95.164.91.247,172.30.21.57`;
   - `ENABLE_AUTH=1`, `AUTH_TYPE=jwt`, `ENABLE_GUESTS=0`, `JWT_APP_ID=rocketchat`, `JWT_APP_SECRET=<64 hex>`;
@@ -38,10 +41,10 @@
 трубку — у второго звонок тоже заканчивается. Звонящий, который ждёт ответа один, не затрагивается. Служебные участники
 (jicofo, jibri, jigasi) не считаются.
 
-- Проверка, что модуль загружен: `sudo docker compose logs prosody | grep auto-end` -> `auto-end-alone loaded`;
+- Проверка, что модуль загружен: `docker compose logs prosody | grep auto-end` -> `auto-end-alone loaded`;
   каждое закрытие — строка `auto-end-alone: <комната> has 1 participant(s) left, ending the conference`.
-- Правка модуля: заменить файл, затем `sudo docker compose restart prosody` (обрывает идущие звонки).
-- Отключить: убрать `muc_auto_end_alone` из `XMPP_MUC_MODULES`, затем `sudo docker compose up -d prosody`.
+- Правка модуля: заменить файл, затем `docker compose restart prosody` (обрывает идущие звонки).
+- Отключить: убрать `muc_auto_end_alone` из `XMPP_MUC_MODULES`, затем `docker compose up -d prosody`.
 - Если участник пропал без выхода (закрыл приложение, пропала сеть), Prosody узнаёт об этом по таймауту соединения,
   и звонок закроется позже.
 
@@ -93,14 +96,14 @@
   каждом запросе, действует со следующего входа:
 
   ```bash
-  cd ~/docker-jitsi-meet
-  W=$(sudo docker compose ps -q web)
-  sudo docker exec $W sed -i '/rc-local: Rocket.Chat calls/,$d' /run/web/config/config.js
-  sudo docker exec -i $W sh -c 'cat >> /run/web/config/config.js' < ~/.jitsi-meet-cfg/web/custom-config.js
+  cd /home/react/docker-jitsi-meet
+  W=$(docker compose ps -q web)
+  docker exec $W sed -i '/rc-local: Rocket.Chat calls/,$d' /run/web/config/config.js
+  docker exec -i $W sh -c 'cat >> /run/web/config/config.js' < /home/react/.jitsi-meet-cfg/web/custom-config.js
   ```
 - проверка: `curl -s http://127.0.0.1/config.js | grep -c "rc-local: Rocket.Chat calls"` -> `1`; в звонке микрофон
   включён без нажатия;
-- откат: удалить `~/.jitsi-meet-cfg/web/custom-config.js`, затем `sudo docker compose restart web` (на перезапуске web
+- откат: удалить `~/.jitsi-meet-cfg/web/custom-config.js`, затем `docker compose restart web` (на перезапуске web
   идущие звонки переподключаются).
 
 ## Как ведут себя клиенты
@@ -117,7 +120,7 @@
 
 - Серый экран / `Error code -8 timeout` у клиента: клиент не дошёл до `.247`. Проверить, из какой сети он ходит
   (IP сессии в `rocketchat_sessions`), и что запросы есть в access-логе web Jitsi.
-- Логи: `cd ~/docker-jitsi-meet && sudo docker compose logs --since 30m web|prosody|jicofo|jvb`.
+- Логи: `cd /home/react/docker-jitsi-meet && docker compose logs --since 30m web|prosody|jicofo|jvb`.
   Вход по токену — `Authenticated as …@meet.jitsi` (prosody); участники — `Member joined` (jicofo).
 - Изнутри сети: `curl https://rocket-call.swgaming.dev/` с RNA или jitsirocket -> 200; снаружи — с srv771799.
 - Счётчики на CCR2116: `/ip firewall nat print stats where comment~"Jitsi|Hairpin"`.
@@ -129,12 +132,13 @@
 ссылке, как строит приложение Jitsi, скрипт печатает микрофон и камеру звонящего и проверяет, что звонок закрылся
 после того, как второй положил трубку. Чтение кода и параметров ссылки — не проверка.
 
-На jitsirocket (скрипт и, при проверке нового конфига, файл — в `~/jitsi-test/`):
+На jitsirocket (скрипт и, при проверке нового конфига, файл — в `/home/react/jitsi-test/`); тело скрипта
+для `sudo -S -p '' -k bash -s` (под root, пароль — первой строкой stdin, `docs/patching.md`, шаг 0):
 
 ```bash
-cd ~/jitsi-test
-SECRET=$(grep "^JWT_APP_SECRET=" ~/docker-jitsi-meet/.env | cut -d= -f2-)
-sudo docker run --rm --ipc=host -e JWT_SECRET="$SECRET" -e MIC=true -e CAM=on -v ~/jitsi-test:/t -w /t \
+cd /home/react/jitsi-test
+SECRET=$(grep "^JWT_APP_SECRET=" /home/react/docker-jitsi-meet/.env | cut -d= -f2-)
+docker run --rm --ipc=host -e JWT_SECRET="$SECRET" -e MIC=true -e CAM=on -v /home/react/jitsi-test:/t -w /t \
   mcr.microsoft.com/playwright:v1.48.0-noble node jitsi_e2e.mjs
 ```
 

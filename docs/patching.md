@@ -27,9 +27,30 @@ Use this when you run Rocket.Chat from Docker and want **normalized attachment f
 
 Paths vary; adapt to your host layout and Compose file location.
 
+### 0) Privileged commands over ssh (sudo with a password)
+
+`react` on the Rocket.Chat host (69.62.112.178) and on Jitsi (172.30.21.57) has **no NOPASSWD**: `sudo` asks for a password, and over a non-interactive `ssh host '...'` there is no terminal to type it. The sudo password is the `pass` field of the Bitwarden item **"ssh react"**. Rules:
+
+- read it from Bitwarden into a shell variable for the duration of the run (`bw get item <id>`, session in `%USERPROFILE%\.creds\bw-session`); never print it, never write it to a file, never put it in an argument (arguments show up in `ps` and in the sudo log);
+- send it as the **first line of ssh stdin** and run **all** privileged commands of the step in **one** `sudo -S -p '' -k bash -s`; the script follows the password in the same stdin. Do not chain separate `sudo -n` after `sudo -v`: the ticket is unreliable without a TTY;
+- `-k` is required: with a live ticket sudo would not read stdin and the password line would be run as a command;
+- one attempt: a wrong password - stop, do not retry (sudo lockout);
+- inside the script you are root: redirects (`> file`) and pipes run as root, so `| sudo tee` is not needed; `~` is `/root`, use absolute paths (`/home/react/...`); data for a command inside the script comes from a file (`< /path`), not from ssh stdin; `$(date ...)` in a quoted heredoc expands on the server;
+- an interactive session in a terminal (MobaXterm) can keep plain `sudo`: it asks for the password itself.
+
+Reference helpers: `SWG_security/ops/lib-sudo.sh` (bash: `swg_ssh_sudo TARGET "sudo -S -p '' -k bash -s" <<'REMOTE' ... REMOTE`) and `payment_download/.claude/skills/deploy/sudo-ssh.ps1` (PowerShell: `Get-ReactSudoPassword`, `Invoke-SudoBash`). Minimal bash form, with `$PW` already loaded from Bitwarden:
+
+```bash
+{ printf '%s\n' "$PW"; cat <<'REMOTE'; } | ssh <host> "sudo -S -p '' -k bash -s"
+docker ps --format '{{.Names}}'
+REMOTE
+```
+
+Below, every step that needs root is the body of such a script (the part between `<<'REMOTE'` and `REMOTE`).
+
 ### 1) Inventory
 
-- `docker ps -a` (or `sudo docker …`) - note the **full image name:tag** for Rocket.Chat.
+- `docker ps -a` (as root, step 0 form) - note the **full image name:tag** for Rocket.Chat.
 - Find `docker-compose.yml` and MongoDB service names.
 
 ### 2) Backup database
@@ -38,9 +59,11 @@ Paths vary; adapt to your host layout and Compose file location.
 
 Quoting matters (see Troubleshooting) - from Windows PowerShell use **double-quoted outer / single-quoted inner** and substitute the date **server-side**:
 
+Script body for `sudo -S -p '' -k bash -s` (root writes straight into `bck`, the dump never goes through ssh stdin, the date is substituted on the server):
+
 ```bash
-ssh <host> "sudo docker exec <mongo_container> sh -c 'mongodump --archive --gzip' > /tmp/rc-dump.gz"
-ssh <host> 'sudo mv /tmp/rc-dump.gz /home/docker/rocketchat/bck/rocketchat-before-<TO>-$(date +%Y%m%d).dump.gz'
+docker exec <mongo_container> sh -c 'mongodump --archive --gzip' < /dev/null > /home/docker/rocketchat/bck/rocketchat-before-<TO>-$(date +%Y%m%d).dump.gz
+ls -l /home/docker/rocketchat/bck/ | tail -n 5
 ```
 
 Confirm the file is non-empty and the log says `... to archive on stdout` (not `... to dump/...bson`).
@@ -48,7 +71,7 @@ Confirm the file is non-empty and the log says `... to archive on stdout` (not `
 **Retention: keep only the 3 newest backups.** After a successful backup, prune older ones:
 
 ```bash
-ssh <host> "cd /home/docker/rocketchat/bck && ls -1t rocketchat-before-*.dump.gz | tail -n +4 | xargs -r sudo rm -f"
+cd /home/docker/rocketchat/bck && ls -1t rocketchat-before-*.dump.gz | tail -n +4 | xargs -r rm -f
 ```
 
 ### 3) Stop the app container
@@ -65,12 +88,12 @@ Inside the official image:
 
 `/app/bundle/programs/server/app/app.js`
 
-Example:
+Example (script body, as root):
 
 ```bash
-sudo docker create --name rc-src <FULL_IMAGE_NAME:TAG>
-sudo docker cp rc-src:/app/bundle/programs/server/app/app.js /tmp/rc_app.js
-sudo docker rm rc-src
+docker create --name rc-src <FULL_IMAGE_NAME:TAG>
+docker cp rc-src:/app/bundle/programs/server/app/app.js /tmp/rc_app.js
+docker rm rc-src
 ```
 
 Copy the result to your build dir (e.g. `docker-patch-build/app.js`).
@@ -130,7 +153,7 @@ docker compose up -d rocketchat --force-recreate
 | Broken image previews / Sharp / EXIF | Full `uploadsOnValidate` was replaced or bundle isn’t vanilla - re-extract from the official image and patch only at the needles. |
 | Image still old after editing `app.js` | Rebuild with `--no-cache`. |
 | `grep` on `app.js` hangs / floods terminal | Bundle has megabyte-long minified lines; printing a matched line stalls the session. Locate anchors with a small Python helper (`data.find(needle)` + slice context) instead of `grep` with line output. `grep -c` is safe. |
-| Backup filename ends up without a date (empty `$(date)`) | Running `ssh host "... $(date +%Y%m%d) ..."` from Windows PowerShell expands `$(...)` **locally**, not on the server. Substitute the date **server-side** (single-quote the remote command, or `sudo mv` to the dated name in a separate `ssh host '...'` call). |
+| Backup filename ends up without a date (empty `$(date)`) | Running `ssh host "... $(date +%Y%m%d) ..."` from Windows PowerShell expands `$(...)` **locally**, not on the server. Substitute the date **server-side**: put the commands in the quoted heredoc of the step 0 form, where `$(date ...)` expands on the server. |
 | Verify command fails inside container (busybox) | `docker exec` runs against busybox; nested double quotes get mangled over `ssh "..."`. Use single-quoted remote commands and read the version from the `docker logs` `SERVER RUNNING` banner rather than `/api/info` (behind traefik it can return the cloud-sync shape without `version`). |
 | Backup is 0 bytes + stray `/dump` dir inside mongo container | Quoting collapsed: `ssh host '... sh -c "mongodump --archive --gzip" > f'` from PowerShell strips the inner double quotes, so `--archive --gzip` become args to `sh`, not `mongodump` -> it writes uncompressed BSON to `./dump/` in the container and the redirect captures nothing. Use **double-quoted outer / single-quoted inner**: `ssh host "... sh -c 'mongodump --archive --gzip' > f"`. Always check the resulting file size and that the log says `... to archive on stdout` (not `... to dump/...bson`); clean any stray `/dump` with `docker exec <mongo> sh -c 'rm -rf /dump'`. |
 
